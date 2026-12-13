@@ -271,9 +271,9 @@
     <div class="absolute bottom-3 sm:bottom-5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none">
         <div class="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 bg-stone-950/85 backdrop-blur-md p-1.5 sm:p-2 rounded-2xl border border-amber-500/40 shadow-2xl">
             <!-- Slot 1: Serang Pedang -->
-            <button data-slot="1" type="button" class="hotbar-btn active-slot relative w-11 h-11 sm:w-14 sm:h-14 rounded-xl bg-stone-900/95 border border-stone-600 flex flex-col items-center justify-center text-amber-100 hover:border-amber-400 active:scale-95 transition cursor-pointer" title="Tebasan Pedang [Spasi / 1]">
+            <button data-slot="1" type="button" class="hotbar-btn active-slot relative w-11 h-11 sm:w-14 sm:h-14 rounded-xl bg-stone-900/95 border border-stone-600 flex flex-col items-center justify-center text-amber-100 hover:border-amber-400 active:scale-95 transition cursor-pointer" title="Serang + Sihir Es [Spasi / 1 / F]">
                 <span class="text-base sm:text-xl">⚔️</span>
-                <span class="text-[9px] text-stone-300 mt-0.5">Serang</span>
+                <span class="text-[9px] text-stone-300 mt-0.5">Serang+</span>
                 <span class="absolute top-0.5 left-1.5 text-[9px] font-bold text-amber-400">1</span>
             </button>
 
@@ -305,6 +305,12 @@
                 <span class="text-[9px] text-stone-300 mt-0.5">Kamera</span>
                 <span class="absolute top-0.5 left-1.5 text-[9px] font-bold text-amber-400">5</span>
             </button>
+            <!-- Slot 6: Tembakan Sihir -->
+            <button data-slot="6" type="button" class="hotbar-btn relative w-11 h-11 sm:w-14 sm:h-14 rounded-xl bg-stone-900/95 border border-sky-400/60 flex flex-col items-center justify-center text-amber-100 hover:border-sky-300 active:scale-95 transition cursor-pointer" title="Serang + Sihir Es [F / 6 / Spasi] - 12 MP">
+                <span class="text-base sm:text-xl">🪄</span>
+                <span class="text-[9px] text-stone-300 mt-0.5">Sihir</span>
+                <span class="absolute top-0.5 left-1.5 text-[9px] font-bold text-sky-300">6</span>
+            </button>
         </div>
 
         <div class="hidden md:flex items-center gap-3 text-[11px] text-amber-100/80 bg-stone-950/65 px-3.5 py-1 rounded-full border border-stone-800 backdrop-blur-sm">
@@ -313,6 +319,8 @@
             <span><b>M:</b> Tunggangan</span>
             <span>•</span>
             <span><b>Spasi:</b> Serang</span>
+            <span>•</span>
+            <span><b>F:</b> Sihir</span>
             <span>•</span>
             <span><b>E:</b> Bicara NPC</span>
             <span>•</span>
@@ -359,6 +367,9 @@ let walkDustCursor = 0;
 let npcList = [];
 let colliders = [];
 let slashEffects = [];
+let magicProjectiles = [];
+let magicTex = null;
+let magicCooldown = 0;
 let crystalMesh, worldWin, worldLamp, worldPhase = 0;
 let portalGroup = null, portalRing = null, portalDisc = null, portalInner = null, gatePortalCooldown = 0;
 // --- Sistem Titik Koordinat (kanggo nambah NPC) ---
@@ -2202,8 +2213,7 @@ function toggleMount() {
     }
 }
 
-function performSlashAttack() {
-    if (inField) { fieldAttack(); return; }
+function doSlashVisual() {
     if (playerState.attackCooldown > 0) return;
     playerState.attackCooldown = 0.35;
 
@@ -2224,6 +2234,247 @@ function performSlashAttack() {
     );
     scene.add(slash);
     slashEffects.push({ mesh: slash, life: 0.25 });
+}
+
+// ============================================================================
+// SIHIR TEMBAKAN - pake karakter/attack.png (6 frame es, 1 baris)
+// Frame 0-4 = peluru mabur, frame 5 = meledak.
+// Background HITAM dibuang, dadi mung es-e tok sing ketok.
+// Cost 12 MP, cooldown 0.4 detik, speed 14, urip 1.6 detik / sampe kena tembok/musuh.
+// ============================================================================
+const ATTACK_FRAMES = 6;
+let attackBaseTex = null;
+let attackTexLoading = false;
+let attackTexFailed = false;
+let attackCanvasW = 0, attackCanvasH = 0;
+
+function loadAttackTexture(){
+    if (attackBaseTex || attackTexLoading || attackTexFailed) return;
+    attackTexLoading = true;
+    const img = new Image();
+    img.onload = () => {
+        try {
+            // Potong padding ireng nduwur-ngisor ben sprite ora kedawan.
+            // Scan baris sing ono piksel padhang (>20), jupuk minY-maxY tok.
+            const w = img.width, h = img.height;
+            const tmp = document.createElement('canvas');
+            tmp.width = w; tmp.height = h;
+            const tctx = tmp.getContext('2d');
+            tctx.drawImage(img, 0, 0);
+            let minY = h, maxY = -1;
+            try {
+                const data = tctx.getImageData(0, 0, w, h).data;
+                for (let y = 0; y < h; y++){
+                    for (let x = 0; x < w; x += 2){
+                        const idx = (y * w + x) * 4;
+                        if (data[idx] > 20 || data[idx+1] > 20 || data[idx+2] > 20){ if (y < minY) minY = y; if (y > maxY) maxY = y; break; }
+                    }
+                }
+            } catch(e){ minY = 0; maxY = h - 1; }
+            if (maxY < 0){ minY = 0; maxY = h - 1; }
+            minY = Math.max(0, minY - 2); maxY = Math.min(h - 1, maxY + 2);
+            const ch = maxY - minY + 1;
+            const c = document.createElement('canvas');
+            c.width = w; c.height = ch;
+            const ctx = c.getContext('2d');
+            ctx.drawImage(img, 0, minY, w, ch, 0, 0, w, ch);
+            const tex = new THREE.CanvasTexture(c);
+            tex.encoding = THREE.sRGBEncoding;
+            tex.repeat.set(1 / ATTACK_FRAMES, 1);
+            tex.offset.set(0, 0);
+            tex.magFilter = THREE.LinearFilter;
+            tex.minFilter = THREE.LinearMipmapLinearFilter;
+            tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+            attackBaseTex = tex;
+            attackCanvasW = w; attackCanvasH = ch;
+        } catch(e){ console.warn('attack.png crop gagal, pake full:', e); }
+        attackTexLoading = false;
+    };
+    img.onerror = () => { attackTexLoading = false; attackTexFailed = true; showToast('⚠️ karakter/attack.png ora ketemu - sihir pake bola glow'); };
+    img.src = 'karakter/attack.png';
+}
+
+function makeMagicTexture(){
+    // Fallback nek attack.png durung ke-load / gagal: bola glow biru lawas
+    if (magicTex) return magicTex;
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.25, 'rgba(190,245,255,1)');
+    g.addColorStop(0.6, 'rgba(56,189,248,0.85)');
+    g.addColorStop(1, 'rgba(56,189,248,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    magicTex = new THREE.CanvasTexture(c);
+    return magicTex;
+}
+
+function makeAttackMaterial(dirX, dirZ){
+    // Material per peluru, tekstur di-clone ben offset frame-e dewe-dewe.
+    // Discard ireng > buang background attack.png.
+    if (attackBaseTex){
+        const tex = attackBaseTex.clone();
+        tex.needsUpdate = true;
+        tex.repeat.set(1 / ATTACK_FRAMES, 1);
+        tex.offset.set(0, 0);
+        const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+        mat.rotation = Math.atan2(-dirZ, dirX); // gambar ngadhep nengen, puter ngikut arah mabur
+        mat.onBeforeCompile = (sh) => {
+            sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n if (diffuseColor.r < 0.08 && diffuseColor.g < 0.08 && diffuseColor.b < 0.08) discard;');
+        };
+        mat.customProgramCacheKey = () => 'attack-black-discard';
+        return { mat: mat, isAttack: true };
+    }
+    const mat = new THREE.SpriteMaterial({ map: makeMagicTexture(), transparent: true, depthWrite: false });
+    return { mat: mat, isAttack: false };
+}
+
+// === SERANGAN GABUNGAN 1 + 6 ===
+// Mencet Serang / Sihir saiki dadi siji gerakan:
+// 0.00 detik: karakter ayun (kota: yvette_attack.webp, padang: fieldAttack)
+// 0.14 detik: es attack.png metu saka tangan, mabur ngikut arah madhep
+// Nek MP < 12, mung ayun + tebasan tok, ora ono es-e, ora spam toast.
+let cityAtkTex = null, cityAtkMat = null, cityAtkTime = 0, cityAtkLoading = false;
+let pendingMagic = [];
+
+function loadCityAttackTexture(){
+    if (cityAtkTex || cityAtkLoading) return;
+    cityAtkLoading = true;
+    const tex = new THREE.TextureLoader().load('karakter/yvette_attack.webp', () => { cityAtkLoading = false; }, undefined, () => { cityAtkLoading = false; });
+    tex.encoding = THREE.sRGBEncoding;
+    tex.repeat.set(1 / 4, 1 / 8);
+    tex.offset.set(0, 7 / 8);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    cityAtkTex = tex;
+    cityAtkMat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.08, roughness: 0.7, side: THREE.DoubleSide });
+    // yvette_attack.webp background-e PUTIH kaya yvette_jalan.png, dudu ireng.
+    cityAtkMat.onBeforeCompile = (sh) => {
+        sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n if (diffuseColor.r > 0.98 && diffuseColor.g > 0.98 && diffuseColor.b > 0.98) discard;');
+    };
+    cityAtkMat.customProgramCacheKey = () => 'city-atk-white-discard';
+}
+
+function playCityAttackAnim(){
+    if (inField) return;
+    loadCityAttackTexture();
+    cityAtkTime = 0.45;
+}
+
+function spawnMagicBullet(facing, px, py, pz, mounted){
+    const dirX = Math.sin(facing);
+    const dirZ = Math.cos(facing);
+    const startY = py + (mounted ? 1.9 : 1.25);
+    const made = makeAttackMaterial(dirX, dirZ);
+    const bullet = new THREE.Sprite(made.mat);
+    if (made.isAttack && attackCanvasW > 0){
+        const frameW = attackCanvasW / ATTACK_FRAMES;
+        const aspect = frameW / attackCanvasH;
+        bullet.scale.set(1.15, 1.15 / aspect, 1);
+    } else {
+        bullet.scale.set(0.7, 0.7, 1);
+    }
+    bullet.position.set(px + dirX * 1.0, startY, pz + dirZ * 1.0);
+    bullet.renderOrder = 5;
+    bullet.frustumCulled = false;
+    scene.add(bullet);
+    magicProjectiles.push({ mesh: bullet, dirX: dirX, dirZ: dirZ, life: 0, isAttack: made.isAttack, exploding: false, explodeTime: 0 });
+}
+
+function updatePendingMagic(dt){
+    for (let i = pendingMagic.length - 1; i >= 0; i--){
+        const q = pendingMagic[i];
+        q.timer -= dt;
+        if (q.timer <= 0){
+            pendingMagic.splice(i, 1);
+            spawnMagicBullet(q.facing, q.x, q.y, q.z, q.mounted);
+        }
+    }
+}
+
+function performUnifiedAttack(){
+    if (activeDialogueNpc) return;
+    if (playerState.attackCooldown > 0) return;
+    if (inField && typeof atkTime !== 'undefined' && atkTime > 0) return;
+    // 1. Gerakan karakter + tebasan
+    if (inField){
+        fieldAttack(); // atkTime 0.52, karakter ganti yvette_attack.webp + melee damage
+    } else {
+        doSlashVisual(); // cincin kuning + cooldown 0.35
+        playCityAttackAnim(); // karakter kota ganti yvette_attack.webp 0.45 detik
+    }
+    // 2. Sihir: antri 0.14 detik ben ketok ayun disik, baru es metu
+    if (playerState.mp >= 12){
+        playerState.mp -= 12;
+        magicCooldown = 0.4;
+        pendingMagic.push({ timer: 0.14, facing: playerState.facing, x: playerState.pos.x, y: playerState.pos.y, z: playerState.pos.z, mounted: playerState.isMounted });
+    }
+}
+
+// Nama lawas dipertahankan ben tombol lawas ora error, kabeh saiki ngarah neng unified
+function performSlashAttack(){ performUnifiedAttack(); }
+function performMagicAttack(){ performUnifiedAttack(); }
+
+function explodeMagic(p){
+    if (p.exploding) return;
+    p.exploding = true;
+    p.explodeTime = 0;
+    if (p.isAttack && p.mesh.material.map){
+        p.mesh.material.map.offset.set(5 / ATTACK_FRAMES, 0);
+        p.mesh.material.map.needsUpdate = true;
+        // Ledakan luwih gede sitik
+        p.mesh.scale.multiplyScalar(1.35);
+    } else {
+        p.mesh.material.opacity = 0.35;
+    }
+}
+
+function updateMagicProjectiles(dt){
+    for (let i = magicProjectiles.length - 1; i >= 0; i--){
+        const p = magicProjectiles[i];
+        // Lagi meledak: meneng, enteni 0.18 detik terus ilang
+        if (p.exploding){
+            p.explodeTime += dt;
+            if (p.explodeTime > 0.18){
+                scene.remove(p.mesh);
+                p.mesh.material.dispose();
+                if (p.mesh.material.map && p.isAttack) p.mesh.material.map.dispose();
+                magicProjectiles.splice(i, 1);
+            }
+            continue;
+        }
+        p.life += dt;
+        const nx = p.mesh.position.x + p.dirX * 14 * dt;
+        const nz = p.mesh.position.z + p.dirZ * 14 * dt;
+        // Animasi frame mabur 0-4, ganti saben 0.08 detik
+        if (p.isAttack && p.mesh.material.map){
+            const f = Math.floor(p.life / 0.08) % 5;
+            p.mesh.material.map.offset.set(f / ATTACK_FRAMES, 0);
+        } else {
+            const s = 0.7 + Math.sin(p.life * 18) * 0.06;
+            p.mesh.scale.set(s, s, 1);
+        }
+        // Kena musuh neng padang (map.js) -> damage + meledak frame 5
+        if (typeof checkMagicHitOnEnemies === 'function' && inField){
+            const tmpPos = new THREE.Vector3(nx, p.mesh.position.y, nz);
+            if (checkMagicHitOnEnemies(tmpPos)){
+                p.mesh.position.x = nx; p.mesh.position.z = nz;
+                explodeMagic(p);
+                continue;
+            }
+        }
+        // Kena tembok / collider / metu map / habis waktu -> meledak frame 5
+        if (!isWalkablePosition(nx, nz) || p.life > 1.6){
+            p.mesh.position.x = nx; p.mesh.position.z = nz;
+            explodeMagic(p);
+            continue;
+        }
+        p.mesh.position.x = nx;
+        p.mesh.position.z = nz;
+    }
 }
 
 function useRedPotion() {
@@ -2574,6 +2825,8 @@ function init() {
     renderHearts();
     setupControls();
     setupFieldWorld();
+    loadAttackTexture(); // preload karakter/attack.png ben tembakan pertama langsung nganggo sprite es
+    loadCityAttackTexture(); // preload karakter/yvette_attack.webp ben ayunan kota ora telat
 
     // Fokuskan window & canvas agar input keyboard langsung aktif
     window.focus();
@@ -2609,6 +2862,8 @@ function setupControls() {
         if (k === '3') selectHotbarSlot(3);
         if (k === '4') selectHotbarSlot(4);
         if (k === '5') selectHotbarSlot(5);
+        if (k === '6') selectHotbarSlot(6);
+        if (k === 'f' && !e.repeat) performMagicAttack();
         if (k === 'c') toggleCoordGrid();
         if (k === 'k') toggleCoordPickMode();
     });
@@ -2767,6 +3022,7 @@ function selectHotbarSlot(slot) {
     else if (slot === 3) toggleMount();
     else if (slot === 4) applyLightingPreset((playerState.lightingMode + 1) % 3);
     else if (slot === 5) cycleCameraZoom();
+    else if (slot === 6) performMagicAttack();
 }
 
 function onWindowResize() {
@@ -2972,6 +3228,23 @@ function updateGame(dt) {
         }
     }
 
+    // === SERANGAN KOTA: timpa walk/idle 0.45 detik nganggo yvette_attack.webp ===
+    if (!inField && cityAtkTime > 0 && cityAtkMat && cityAtkTex){
+        cityAtkTime -= dt;
+        humanSpriteMesh.material = cityAtkMat;
+        humanSpriteMesh.scale.x = 1;
+        const row = yvetteDirRowFromFacing(playerState.facing);
+        // 0.45 detik / 4 frame = 0.11 per frame, col 0..3
+        const col = Math.min(3, Math.floor((0.45 - cityAtkTime) / 0.11));
+        const off = yvetteFrameOffset(row, col);
+        cityAtkTex.offset.set(off.x, off.y);
+        if (cityAtkTime <= 0){
+            // Balik neng walk/idle neng frame berikutnya (diatur blok WALK/IDLE nduwur)
+            playerState.idleMode = 'walk';
+            if (playerState.yvetteMat) humanSpriteMesh.material = playerState.yvetteMat;
+        }
+    }
+
     // 3. Kamera HD-2D Smooth Follow
     const zoomOffsets = [
         { y: 13.5, z: 16.5 },
@@ -3016,6 +3289,9 @@ function updateGame(dt) {
     }
 
     if (playerState.attackCooldown > 0) playerState.attackCooldown -= dt;
+    if (magicCooldown > 0) magicCooldown -= dt;
+    updatePendingMagic(dt);
+    updateMagicProjectiles(dt);
     for (let i = slashEffects.length - 1; i >= 0; i--) {
         const item = slashEffects[i];
         item.life -= dt;

@@ -20,6 +20,8 @@ function loadFieldSprites() {
         t.encoding = THREE.sRGBEncoding;
         t.repeat.set(1 / 4, 1 / 8);
         t.offset.set(0, 7 / 8);
+        t.magFilter = THREE.LinearFilter;
+        t.minFilter = THREE.LinearMipmapLinearFilter;
         t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
         fieldTex[key] = t;
     });
@@ -204,7 +206,15 @@ function setMap(toField, silent) {
     colliders = toField ? fieldColliders : cityColliders;
 
     if (toField && !fieldSprite) {
-        fieldSprite = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), new THREE.MeshStandardMaterial({ map: fieldTex.walk, transparent: true, alphaTest: 0.08, roughness: 0.7, side: THREE.DoubleSide }));
+        const fieldMat = new THREE.MeshStandardMaterial({ map: fieldTex.walk, transparent: true, alphaTest: 0.08, roughness: 0.7, side: THREE.DoubleSide });
+        // FIX: yvette_jalan.png background-e PUTIH (255,255,255), dudu transparan.
+        // Nek ora dibuang, sprite neng padang ketok kotak putih.
+        // Buang mung putih murni > 0.98 (250) ben klambi putih-e ora bolong.
+        fieldMat.onBeforeCompile = (sh) => {
+            sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n if (diffuseColor.r > 0.98 && diffuseColor.g > 0.98 && diffuseColor.b > 0.98) discard;');
+        };
+        fieldMat.customProgramCacheKey = () => 'field-yvette-white-discard';
+        fieldSprite = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), fieldMat);
         playerGroup.add(fieldSprite);
         fieldShadow = createSpriteShadow(fieldSprite, playerGroup);
     }
@@ -223,6 +233,26 @@ function setMap(toField, silent) {
     walkDustPool.forEach((d) => { const s = d.sprite || d.spr; if (s) s.visible = false; });
     camera.position.set(p.x * (toField ? 1 : 0.88), 16, p.z + 16);
     if (!silent) showToast(toField ? '🌿 Padang Barat' : '🏰 Kota JanPanase');
+}
+
+// Dipanggil saka sihir tembakan neng index.html.
+// Balik true nek kena musuh, ben peluru ilang + musuh mental.
+function checkMagicHitOnEnemies(pos){
+    let hit = false;
+    enemies.forEach((e) => {
+        if (e.dead) return;
+        const dx = e.g.position.x - pos.x, dz = e.g.position.z - pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 1.15){
+            hit = true;
+            e.hp--; e.flash = 0.25; e.chase = true;
+            const len = d || 1;
+            e.g.position.x += (dx / len) * 0.7;
+            e.g.position.z += (dz / len) * 0.7;
+            if (e.hp <= 0){ e.dead = 8; e.g.visible = false; showToast('✨ Musuh kalah!'); }
+        }
+    });
+    return hit;
 }
 
 function fieldAttack() {
